@@ -1,11 +1,11 @@
-
 using ChessConradTree;
 
-namespace ConradTree;
+namespace RepliKate;
 
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.IO.Compression;
 using System.Linq;
 using System.Text;
 
@@ -23,8 +23,6 @@ public class TensorNode
         nextWeights = new List<float>();
         totalWeight = 0;
     }
-
-
 
     public void RecordNext(Tensor nextTensor, float weight = 1.0f)
     {
@@ -185,13 +183,15 @@ public class TensorSequenceTree
     private int tensorSize;
     private float similarityThreshold;
 
-    public TensorSequenceTree(int maxContextWindow = 8, float similarityThreshold = 0.95f)
+    private const int MAX_SEQUENCE_LENGTH = 50000;
+
+    public TensorSequenceTree(int maxContextWindow = 100, float similarityThreshold = 0.95f)
     {
         nodes = new List<TensorNode>();
         fullSequence = new List<Tensor>();
         nGrams = new Dictionary<int, List<(List<Tensor>, Dictionary<int, float>)>>();
 
-        this.maxContextWindow = Math.Max(2, Math.Min(maxContextWindow, 20));
+        this.maxContextWindow = Math.Max(2, Math.Min(maxContextWindow, 100));
         this.similarityThreshold = similarityThreshold;
         tensorSize = 0;
 
@@ -205,28 +205,55 @@ public class TensorSequenceTree
     {
         try
         {
-            using (StreamWriter writer = new StreamWriter(filePath))
+            Console.WriteLine($"Starting compressed save to {filePath}...");
+            var startTime = DateTime.Now;
+
+            using (var fileStream = new FileStream(filePath, FileMode.Create, FileAccess.Write, FileShare.None, bufferSize: 65536))
+            using (var gzipStream = new GZipStream(fileStream, CompressionLevel.Optimal))
+            using (var writer = new StreamWriter(gzipStream, Encoding.UTF8, bufferSize: 65536))
             {
-                // Save context window and threshold
+                writer.WriteLine("COMPRESSED_TENSOR_TREE_V2");
                 writer.WriteLine($"CONTEXT_WINDOW:{maxContextWindow}");
                 writer.WriteLine($"THRESHOLD:{similarityThreshold}");
                 writer.WriteLine($"TENSOR_SIZE:{tensorSize}");
-                writer.WriteLine($"TENSOR_COUNT:{fullSequence.Count}");
+                writer.WriteLine($"NODE_COUNT:{nodes.Count}");
+                writer.WriteLine($"SEQUENCE_LENGTH:{fullSequence.Count}");
+                writer.WriteLine($"NGRAM_COUNTS:{string.Join(",", nGrams.Select(kvp => $"{kvp.Key}:{kvp.Value.Count}"))}");
 
-                // Save each tensor in the sequence
-                foreach (var tensor in fullSequence)
+                writer.WriteLine("===NODES_START===");
+                for (int i = 0; i < nodes.Count; i++)
                 {
-                    writer.WriteLine($"TENSOR_START");
-                    writer.WriteLine($"SIZE:{tensor.Size}");
-                    writer.WriteLine($"SHAPE:{string.Join(",", tensor.Shape)}");
-                    writer.WriteLine($"DATA:{string.Join(",", tensor.Data.Select(d => d.ToString("F6")))}");
-                    writer.WriteLine($"TENSOR_END");
+                    if (i % 100 == 0)
+                        Console.WriteLine($"Saving node {i}/{nodes.Count}...");
+
+                    SaveNodeCompressed(writer, nodes[i]);
                 }
+                writer.WriteLine("===NODES_END===");
+
+                writer.WriteLine("===NGRAMS_START===");
+                SaveNGramsCompressed(writer);
+                writer.WriteLine("===NGRAMS_END===");
+
+                writer.WriteLine("===SEQUENCE_START===");
+                int sequenceToSave = Math.Min(fullSequence.Count, 1000);
+                writer.WriteLine($"SAVED_COUNT:{sequenceToSave}");
+                for (int i = Math.Max(0, fullSequence.Count - sequenceToSave); i < fullSequence.Count; i++)
+                {
+                    SaveTensorCompressed(writer, fullSequence[i]);
+                }
+                writer.WriteLine("===SEQUENCE_END===");
             }
+
+            var elapsed = (DateTime.Now - startTime).TotalSeconds;
+            var fileInfo = new FileInfo(filePath);
+            Console.WriteLine($"✅ Saved successfully in {elapsed:F2}s");
+            Console.WriteLine($"   File size: {fileInfo.Length / 1024.0 / 1024.0:F2} MB");
+            Console.WriteLine($"   Nodes: {nodes.Count}");
+            Console.WriteLine($"   N-grams: {nGrams.Sum(kvp => kvp.Value.Count)}");
         }
         catch (Exception ex)
         {
-            throw new Exception($"Failed to save TensorSequenceTree to {filePath}: {ex.Message}");
+            throw new Exception($"Failed to save TensorSequenceTree to {filePath}: {ex.Message}", ex);
         }
     }
 
@@ -234,77 +261,356 @@ public class TensorSequenceTree
     {
         try
         {
-            using (StreamReader reader = new StreamReader(filePath))
+            Console.WriteLine($"Loading compressed model from {filePath}...");
+            var startTime = DateTime.Now;
+
+            if (!File.Exists(filePath))
             {
-                int contextWindow = 120;
-                float threshold = 0.85f;
-                int tensorSize = 0;
+                throw new FileNotFoundException($"Model file not found: {filePath}");
+            }
 
-                // Read header
-                string line = reader.ReadLine();
-                if (line != null && line.StartsWith("CONTEXT_WINDOW:"))
-                    contextWindow = int.Parse(line.Split(':')[1]);
+            TensorSequenceTree tree = null;
 
-                line = reader.ReadLine();
-                if (line != null && line.StartsWith("THRESHOLD:"))
-                    threshold = float.Parse(line.Split(':')[1]);
+            using (var fileStream = new FileStream(filePath, FileMode.Open, FileAccess.Read, FileShare.Read, bufferSize: 65536))
+            using (var gzipStream = new GZipStream(fileStream, CompressionMode.Decompress))
+            using (var reader = new StreamReader(gzipStream, Encoding.UTF8, detectEncodingFromByteOrderMarks: false, bufferSize: 65536))
+            {
+                string version = reader.ReadLine();
+                if (string.IsNullOrEmpty(version) || version != "COMPRESSED_TENSOR_TREE_V2")
+                {
+                    throw new InvalidDataException($"Unsupported file format. Expected 'COMPRESSED_TENSOR_TREE_V2', got '{version}'");
+                }
 
-                line = reader.ReadLine();
-                if (line != null && line.StartsWith("TENSOR_SIZE:"))
-                    tensorSize = int.Parse(line.Split(':')[1]);
+                int contextWindow = int.Parse(reader.ReadLine()?.Split(':')[1] ?? "100");
+                float threshold = float.Parse(reader.ReadLine()?.Split(':')[1] ?? "0.95");
+                int tensorSize = int.Parse(reader.ReadLine()?.Split(':')[1] ?? "0");
+                int nodeCount = int.Parse(reader.ReadLine()?.Split(':')[1] ?? "0");
+                int sequenceLength = int.Parse(reader.ReadLine()?.Split(':')[1] ?? "0");
+                string ngramCounts = reader.ReadLine() ?? "";
 
-                line = reader.ReadLine();
-                int tensorCount = 0;
-                if (line != null && line.StartsWith("TENSOR_COUNT:"))
-                    tensorCount = int.Parse(line.Split(':')[1]);
+                Console.WriteLine($"   Context window: {contextWindow}");
+                Console.WriteLine($"   Tensor size: {tensorSize}");
+                Console.WriteLine($"   Nodes to load: {nodeCount}");
 
-                TensorSequenceTree tree = new TensorSequenceTree(contextWindow, threshold);
+                tree = new TensorSequenceTree(contextWindow, threshold);
                 tree.tensorSize = tensorSize;
 
-                // Read tensors
-                while ((line = reader.ReadLine()) != null)
+                string line = reader.ReadLine();
+                if (line != "===NODES_START===")
                 {
-                    if (line == "TENSOR_START")
-                    {
-                        int size = 0;
-                        int[] shape = null;
-                        float[] data = null;
+                    throw new InvalidDataException($"Expected NODES_START marker, got: {line}");
+                }
 
-                        // Read tensor metadata
-                        while ((line = reader.ReadLine()) != null && line != "TENSOR_END")
+                for (int i = 0; i < nodeCount; i++)
+                {
+                    if (i % 100 == 0)
+                        Console.WriteLine($"Loading node {i}/{nodeCount}...");
+
+                    var node = LoadNodeCompressed(reader);
+                    if (node != null)
+                        tree.nodes.Add(node);
+                }
+
+                line = reader.ReadLine();
+                if (line != "===NODES_END===")
+                {
+                    throw new InvalidDataException($"Expected NODES_END marker, got: {line}");
+                }
+
+                line = reader.ReadLine();
+                if (line != "===NGRAMS_START===")
+                {
+                    throw new InvalidDataException($"Expected NGRAMS_START marker, got: {line}");
+                }
+
+                tree.LoadNGramsCompressed(reader);
+
+                // The LoadNGramsCompressed method reads until it hits ===NGRAMS_END=== internally
+                // So we need to check if we're at SEQUENCE_START
+                line = reader.ReadLine();
+                if (line == "===SEQUENCE_START===")
+                {
+                    string countLine = reader.ReadLine();
+                    if (countLine != null && countLine.StartsWith("SAVED_COUNT:"))
+                    {
+                        int savedCount = int.Parse(countLine.Split(':')[1]);
+                        Console.WriteLine($"Loading {savedCount} reference tensors...");
+
+                        for (int i = 0; i < savedCount; i++)
                         {
-                            if (line.StartsWith("SIZE:"))
-                            {
-                                size = int.Parse(line.Split(':')[1]);
-                            }
-                            else if (line.StartsWith("SHAPE:"))
-                            {
-                                string shapeStr = line.Substring(6);
-                                shape = shapeStr.Split(',').Select(int.Parse).ToArray();
-                            }
-                            else if (line.StartsWith("DATA:"))
-                            {
-                                string dataStr = line.Substring(5);
-                                data = dataStr.Split(',').Select(float.Parse).ToArray();
-                            }
+                            var tensor = LoadTensorCompressed(reader);
+                            if (tensor != null)
+                                tree.fullSequence.Add(tensor);
                         }
 
-                        // Reconstruct tensor with proper shape
-                        if (shape != null && data != null && data.Length == size)
+                        line = reader.ReadLine();
+                        if (line != "===SEQUENCE_END===")
                         {
-                            Tensor tensor = new Tensor(shape);
-                            Array.Copy(data, tensor.Data, Math.Min(data.Length, tensor.Data.Length));
-                            tree.fullSequence.Add(tensor);
+                            Console.WriteLine($"Warning: Expected SEQUENCE_END marker, got: {line}");
                         }
                     }
                 }
+            }
 
-                return tree;
+            var elapsed = (DateTime.Now - startTime).TotalSeconds;
+            Console.WriteLine($"✅ Loaded successfully in {elapsed:F2}s");
+            Console.WriteLine($"   Loaded {tree.nodes.Count} nodes");
+            Console.WriteLine($"   Loaded {tree.fullSequence.Count} sequence tensors");
+            return tree;
+        }
+        catch (Exception ex)
+        {
+            throw new Exception($"Failed to load TensorSequenceTree from {filePath}: {ex.Message}", ex);
+        }
+    }
+
+    private void SaveNodeCompressed(StreamWriter writer, TensorNode node)
+    {
+        writer.WriteLine("NODE_START");
+        SaveTensorCompressed(writer, node.Value);
+
+        var nextProbs = node.GetNextProbabilities();
+        writer.WriteLine($"NEXT_COUNT:{nextProbs.Count}");
+
+        foreach (var (tensor, prob) in nextProbs)
+        {
+            writer.WriteLine($"PROB:{prob:F6}");
+            SaveTensorCompressed(writer, tensor);
+        }
+
+        writer.WriteLine("NODE_END");
+    }
+
+    private static TensorNode LoadNodeCompressed(StreamReader reader)
+    {
+        try
+        {
+            string line = reader.ReadLine();
+            if (line != "NODE_START")
+            {
+                throw new InvalidDataException($"Expected NODE_START, got: {line}");
+            }
+
+            Tensor value = LoadTensorCompressed(reader);
+            if (value == null)
+            {
+                throw new InvalidDataException("Failed to load node value tensor");
+            }
+
+            TensorNode node = new TensorNode(value);
+
+            line = reader.ReadLine();
+            if (line == null || !line.StartsWith("NEXT_COUNT:"))
+            {
+                throw new InvalidDataException($"Expected NEXT_COUNT, got: {line}");
+            }
+
+            int nextCount = int.Parse(line.Split(':')[1]);
+
+            for (int i = 0; i < nextCount; i++)
+            {
+                line = reader.ReadLine();
+                if (line == null || !line.StartsWith("PROB:"))
+                {
+                    throw new InvalidDataException($"Expected PROB, got: {line}");
+                }
+
+                float prob = float.Parse(line.Split(':')[1]);
+                Tensor nextTensor = LoadTensorCompressed(reader);
+                if (nextTensor != null)
+                {
+                    node.RecordNext(nextTensor, prob);
+                }
+            }
+
+            line = reader.ReadLine();
+            if (line != "NODE_END")
+            {
+                throw new InvalidDataException($"Expected NODE_END, got: {line}");
+            }
+
+            return node;
+        }
+        catch (Exception ex)
+        {
+            Console.WriteLine($"Error loading node: {ex.Message}");
+            return null;
+        }
+    }
+
+    private void SaveTensorCompressed(StreamWriter writer, Tensor tensor)
+    {
+        writer.WriteLine($"T:{tensor.Size}:{string.Join(",", tensor.Shape)}");
+
+        const int CHUNK_SIZE = 100;
+        for (int i = 0; i < tensor.Data.Length; i += CHUNK_SIZE)
+        {
+            int count = Math.Min(CHUNK_SIZE, tensor.Data.Length - i);
+            var chunk = tensor.Data.Skip(i).Take(count).Select(f => f.ToString("F6"));
+            writer.WriteLine($"D:{string.Join(",", chunk)}");
+        }
+    }
+
+    private static Tensor LoadTensorCompressed(StreamReader reader)
+    {
+        try
+        {
+            string line = reader.ReadLine();
+            if (line == null || !line.StartsWith("T:"))
+            {
+                throw new InvalidDataException($"Expected tensor header (T:), got: {line}");
+            }
+
+            var parts = line.Substring(2).Split(':');
+            int size = int.Parse(parts[0]);
+            int[] shape = parts[1].Split(',').Select(int.Parse).ToArray();
+
+            Tensor tensor = new Tensor(shape);
+            int dataIndex = 0;
+
+            while (dataIndex < size)
+            {
+                line = reader.ReadLine();
+                if (line == null || !line.StartsWith("D:"))
+                    break;
+
+                var values = line.Substring(2).Split(',').Select(float.Parse).ToArray();
+                Array.Copy(values, 0, tensor.Data, dataIndex, values.Length);
+                dataIndex += values.Length;
+            }
+
+            if (dataIndex != size)
+            {
+                Console.WriteLine($"Warning: Expected {size} values, got {dataIndex}");
+            }
+
+            return tensor;
+        }
+        catch (Exception ex)
+        {
+            Console.WriteLine($"Error loading tensor: {ex.Message}");
+            return null;
+        }
+    }
+
+    private void SaveNGramsCompressed(StreamWriter writer)
+    {
+        foreach (var kvp in nGrams)
+        {
+            int n = kvp.Key;
+            var entries = kvp.Value;
+
+            if (entries.Count == 0) continue;
+
+            writer.WriteLine($"NGRAM:{n}:{entries.Count}");
+
+            int saved = 0;
+            foreach (var entry in entries)
+            {
+                if (saved % 100 == 0 && saved > 0)
+                    Console.WriteLine($"Saving {n}-gram {saved}/{entries.Count}...");
+
+                writer.WriteLine($"CONTEXT:{entry.context.Count}");
+                foreach (var tensor in entry.context)
+                {
+                    SaveTensorCompressed(writer, tensor);
+                }
+
+                writer.WriteLine($"INDICES:{entry.nextIndices.Count}");
+                foreach (var idx in entry.nextIndices)
+                {
+                    writer.WriteLine($"IDX:{idx.Key}:{idx.Value:F6}");
+                }
+
+                saved++;
+            }
+        }
+        writer.WriteLine("NGRAM_COMPLETE");
+    }
+
+    private void LoadNGramsCompressed(StreamReader reader)
+    {
+        try
+        {
+            string line;
+            while ((line = reader.ReadLine()) != null)
+            {
+                if (line == "===NGRAMS_END===")
+                {
+                    break;
+                }
+
+                if (line == "NGRAM_COMPLETE")
+                {
+                    // Read the ===NGRAMS_END=== marker
+                    reader.ReadLine();
+                    break;
+                }
+
+                if (!line.StartsWith("NGRAM:"))
+                    continue;
+
+                var parts = line.Split(':');
+                int n = int.Parse(parts[1]);
+                int count = int.Parse(parts[2]);
+
+                Console.WriteLine($"Loading {count} {n}-grams...");
+
+                if (!nGrams.ContainsKey(n))
+                    nGrams[n] = new List<(List<Tensor>, Dictionary<int, float>)>();
+
+                for (int i = 0; i < count; i++)
+                {
+                    if (i % 100 == 0 && i > 0)
+                        Console.WriteLine($"Loading {n}-gram {i}/{count}...");
+
+                    line = reader.ReadLine();
+                    if (line == null || !line.StartsWith("CONTEXT:"))
+                    {
+                        Console.WriteLine($"Warning: Expected CONTEXT, got: {line}");
+                        continue;
+                    }
+
+                    int contextCount = int.Parse(line.Split(':')[1]);
+                    var context = new List<Tensor>();
+                    for (int j = 0; j < contextCount; j++)
+                    {
+                        var tensor = LoadTensorCompressed(reader);
+                        if (tensor != null)
+                            context.Add(tensor);
+                    }
+
+                    line = reader.ReadLine();
+                    if (line == null || !line.StartsWith("INDICES:"))
+                    {
+                        Console.WriteLine($"Warning: Expected INDICES, got: {line}");
+                        continue;
+                    }
+
+                    int indicesCount = int.Parse(line.Split(':')[1]);
+                    var indices = new Dictionary<int, float>();
+                    for (int j = 0; j < indicesCount; j++)
+                    {
+                        line = reader.ReadLine();
+                        if (line != null && line.StartsWith("IDX:"))
+                        {
+                            var idxParts = line.Split(':');
+                            int idx = int.Parse(idxParts[1]);
+                            float weight = float.Parse(idxParts[2]);
+                            indices[idx] = weight;
+                        }
+                    }
+
+                    if (context.Count > 0)
+                    {
+                        nGrams[n].Add((context, indices));
+                    }
+                }
             }
         }
         catch (Exception ex)
         {
-            throw new Exception($"Failed to load TensorSequenceTree from {filePath}: {ex.Message}");
+            Console.WriteLine($"Error loading n-grams: {ex.Message}");
         }
     }
 
@@ -327,6 +633,13 @@ public class TensorSequenceTree
         }
 
         fullSequence.AddRange(sequence.Select(t => t.Clone()));
+
+        if (fullSequence.Count > MAX_SEQUENCE_LENGTH)
+        {
+            int toRemove = fullSequence.Count - MAX_SEQUENCE_LENGTH;
+            fullSequence.RemoveRange(0, toRemove);
+            Console.WriteLine($"⚠️ Trimmed sequence to {MAX_SEQUENCE_LENGTH} tensors (removed oldest {toRemove})");
+        }
 
         for (int i = 0; i < sequence.Length - 1; i++)
         {

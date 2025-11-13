@@ -10,12 +10,12 @@ namespace ChessConradTreeGUI
     /// </summary>
     public class MinimaxAI
     {
-        private const double CHECKMATE_SCORE = 100000.0;
+        private const double CHECKMATE_SCORE = 5000.0;
         private const double DRAW_SCORE = 0.0;
 
         // Gradient descent learning parameters
         private Dictionary<string, double> evaluationWeights;
-        private const double LEARNING_RATE = 0.01;
+        private const double LEARNING_RATE = 0.1;
 
         // Piece values optimized through gradient descent
         private const double PAWN_BASE = 100;
@@ -35,15 +35,15 @@ namespace ChessConradTreeGUI
             // Initialize evaluation weights for gradient descent optimization
             evaluationWeights = new Dictionary<string, double>
             {
-                ["materialAdvantage"] = 1.0,
+                ["materialAdvantage"] = 2.0,
                 ["centerControl"] = 0.5,
                 ["mobilityAdvantage"] = 0.3,
-                ["kingSafety"] = 0.4,
-                ["attackingPotential"] = 0.8,  // Higher weight for aggressive play
+                ["kingSafety"] = 3.0,
+                ["attackingPotential"] = 0.4,  // Higher weight for aggressive play
                 ["pieceActivity"] = 0.6,
                 ["pawnStructure"] = 0.2,
                 ["developmentBonus"] = 0.4,
-                ["checkmateThreat"] = 2.0  // Heavily favor checkmate opportunities
+                ["checkmateThreat"] = 4.0  // Heavily favor checkmate opportunities
             };
         }
 
