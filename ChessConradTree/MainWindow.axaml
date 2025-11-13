@@ -1,0 +1,25 @@
+<Window xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:d="http://schemas.microsoft.com/expression/blend/2008"
+        xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
+        mc:Ignorable="d" d:DesignWidth="800" d:DesignHeight="700"
+        x:Class="ChessConradTreeGUI.MainWindow"
+        Title="Conrad Chess AI">
+    <Grid Margin="10">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="*"/>
+        </Grid.RowDefinitions>
+
+        <!-- Control Panel -->
+        <StackPanel Grid.Row="0" Spacing="10" Margin="0,0,0,10">
+            <CheckBox x:Name="loopPlayCheckBox" Content="Loop Play" 
+                      ToolTip.Tip="When checked, games will automatically restart and play continuously"/>
+        </StackPanel>
+
+        <!-- Main Content Area -->
+        <Grid Grid.Row="1">
+            <!-- Your existing game content goes here -->
+        </Grid>
+    </Grid>
+</Window>
