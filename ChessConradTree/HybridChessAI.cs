@@ -341,10 +341,9 @@ namespace ChessConradTreeGUI
             return bestMove;
         }
 
-        // HYBRID DEEP STRATEGIC PLANNING: Tensor + Minimax working together
-        // Tensor predicts opponent moves to guide deep search
-        // Minimax evaluates deeply with tensor-enhanced positions
-        // Together they see 5-6 moves ahead and outsmart opponents
+        // TENSOR-FIRST STRATEGIC PLANNING: Tensor primary, Minimax fallback only
+        // Tensor makes all decisions when data is available
+        // Minimax only used when NO tensor data exists
         public string SelectMove(ChessBoard board, List<string> legalMoves, int depth = 5)
         {
             if (legalMoves.Count == 0)
@@ -353,67 +352,95 @@ namespace ChessConradTreeGUI
             if (legalMoves.Count == 1)
                 return legalMoves[0];
 
-            Console.WriteLine($"\n=== HYBRID STRATEGIC PLANNING (Tensor + Minimax Depth: {depth}) ===");
+            // Check if we have tensor data available
+            bool hasTensorData = brain.GetTensorSize() > 0 && board.moveHistory.Count > 0;
 
-            // COLLABORATION PHASE 1: Tensor guides initial move selection
-            var beamMoves = GetBeamSearchCandidates(board, legalMoves);
-
-            // COLLABORATION PHASE 2: Deep evaluation with both systems
-            float bestScore = float.MinValue;
-            string bestMove = beamMoves[0];
-
-            var moveAnalysis = new List<(string move, float score, float tensorBonus, float opponentThreat)>();
-
-            foreach (string move in beamMoves)
+            if (hasTensorData)
             {
-                ChessBoard testBoard = board.Clone();
-                testBoard.MakeMove(move);
+                Console.WriteLine($"\n=== TENSOR-BASED MOVE SELECTION ===");
 
-                // MINIMAX: Deep strategic evaluation (5 moves ahead)
-                // Uses tensor predictions internally to prune opponent move tree
-                float strategicScore = Minimax(testBoard, depth - 1, float.MinValue, float.MaxValue, false);
+                // TENSOR PRIMARY: Use learned patterns to select moves
+                var beamMoves = GetBeamSearchCandidates(board, legalMoves);
 
-                // TENSOR: Move pattern analysis and prediction
-                float tensorBonus = GetTensorBonus(board, move);
+                float bestScore = float.MinValue;
+                string bestMove = beamMoves[0];
 
-                // TENSOR: Multi-move opponent prediction and threat analysis
-                float opponentThreat = EvaluateOpponentCounterStrategy(testBoard);
-
-                // META-EXPLOITATION: Learned opponent weakness patterns
-                float exploitationBias = GetExploitationBias(board, move);
-
-                // BALANCED HYBRID SCORING - Tensor-heavy with strategic verification:
-                // - Strategic evaluation (Minimax): 5.0x weight (catches tactical blunders, ±1000 range → ±5000 max)
-                // - Tensor patterns: 500.0x weight (PRIMARY INTELLIGENCE - learned sequences, 0-1 range)
-                // - Opponent threat prediction: -150.0x weight (tensor-predicted counter-play, 0-100 range)
-                // - Exploitation patterns: 200.0x weight (meta-game weaknesses, 0-100 range)
-                float strategicComponent = strategicScore * 5.0f;
-                float tensorComponent = tensorBonus * 500.0f;
-                float threatComponent = opponentThreat * 150.0f;
-                float exploitComponent = exploitationBias * 200.0f;
-
-                float finalScore = strategicComponent + tensorComponent - threatComponent + exploitComponent;
-
-                moveAnalysis.Add((move, finalScore, tensorBonus, opponentThreat));
-
-                // Enhanced debug output
-                Console.WriteLine($"  {move}:");
-                Console.WriteLine($"    Final={finalScore:F1} | Strategic={strategicComponent:F1} | Tensor={tensorComponent:F1} | Threat={threatComponent:F1} | Exploit={exploitComponent:F1}");
-                Console.WriteLine($"    Raw: minimax={strategicScore:F2}, tensor={tensorBonus:F3}, threat={opponentThreat:F2}, exploit={exploitationBias:F2}");
-
-                if (finalScore > bestScore)
+                foreach (string move in beamMoves)
                 {
-                    bestScore = finalScore;
-                    bestMove = move;
+                    ChessBoard testBoard = board.Clone();
+                    testBoard.MakeMove(move);
+
+                    // TENSOR: Move pattern analysis and prediction
+                    float tensorBonus = GetTensorBonus(board, move);
+
+                    // TENSOR: Multi-move opponent prediction and threat analysis
+                    float opponentThreat = EvaluateOpponentCounterStrategy(testBoard);
+
+                    // META-EXPLOITATION: Learned opponent weakness patterns
+                    float exploitationBias = GetExploitationBias(board, move);
+
+                    // TENSOR-ONLY SCORING:
+                    // - Tensor patterns: 1000.0x weight (PRIMARY INTELLIGENCE - learned sequences, 0-1 range)
+                    // - Opponent threat prediction: -150.0x weight (tensor-predicted counter-play, 0-100 range)
+                    // - Exploitation patterns: 200.0x weight (meta-game weaknesses, 0-100 range)
+                    float tensorComponent = tensorBonus * 1000.0f;
+                    float threatComponent = opponentThreat * 150.0f;
+                    float exploitComponent = exploitationBias * 200.0f;
+
+                    float finalScore = tensorComponent - threatComponent + exploitComponent;
+
+                    // Debug output
+                    Console.WriteLine($"  {move}:");
+                    Console.WriteLine($"    Final={finalScore:F1} | Tensor={tensorComponent:F1} | Threat={threatComponent:F1} | Exploit={exploitComponent:F1}");
+                    Console.WriteLine($"    Raw: tensor={tensorBonus:F3}, threat={opponentThreat:F2}, exploit={exploitationBias:F2}");
+
+                    if (finalScore > bestScore)
+                    {
+                        bestScore = finalScore;
+                        bestMove = move;
+                    }
                 }
+
+                // Show final decision with tensor analysis
+                Console.WriteLine($">>> SELECTED: {bestMove} with tensor score {bestScore:F1}");
+                Console.WriteLine($">>> Predicted opponent response: {GetTopOpponentResponse(board, bestMove)}");
+                Console.WriteLine($">>> Decision made using TENSOR INTELLIGENCE");
+
+                return bestMove;
             }
+            else
+            {
+                // FALLBACK: No tensor data available, use minimax
+                Console.WriteLine($"\n=== MINIMAX FALLBACK (No Tensor Data - Depth: {depth}) ===");
 
-            // Show final decision with deep analysis
-            Console.WriteLine($">>> SELECTED: {bestMove} with final score {bestScore:F1}");
-            Console.WriteLine($">>> Predicted opponent response: {GetTopOpponentResponse(board, bestMove)}");
-            Console.WriteLine($">>> Planned {depth} moves ahead using hybrid tensor-minimax analysis");
+                var beamMoves = legalMoves.Take(BEAM_WIDTH * 2).ToList();
 
-            return bestMove;
+                float bestScore = float.MinValue;
+                string bestMove = beamMoves[0];
+
+                foreach (string move in beamMoves)
+                {
+                    ChessBoard testBoard = board.Clone();
+                    testBoard.MakeMove(move);
+
+                    // MINIMAX: Deep strategic evaluation (only when no tensor data)
+                    float strategicScore = Minimax(testBoard, depth - 1, float.MinValue, float.MaxValue, false);
+
+                    Console.WriteLine($"  {move}:");
+                    Console.WriteLine($"    Minimax Score={strategicScore:F2}");
+
+                    if (strategicScore > bestScore)
+                    {
+                        bestScore = strategicScore;
+                        bestMove = move;
+                    }
+                }
+
+                Console.WriteLine($">>> SELECTED: {bestMove} with minimax score {bestScore:F1}");
+                Console.WriteLine($">>> Decision made using MINIMAX FALLBACK (no tensor data)");
+
+                return bestMove;
+            }
         }
 
         /// <summary>
